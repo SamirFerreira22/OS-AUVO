@@ -61,6 +61,22 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in self.query(task(1))['rows']], ['1'])
         self.client_factory.assert_called_once_with('portable-key', 'portable-token')
 
+    def test_packaged_webview_is_selected_before_opening_the_window(self):
+        runtime = self.output.parent / 'WebView2'
+        runtime.mkdir()
+        (runtime / 'msedgewebview2.exe').touch()
+        webview = Mock(settings={})
+
+        def open_window(*args, **kwargs):
+            selected = webview.settings.get('WEBVIEW2_RUNTIME_PATH')
+            self.assertEqual(selected, str(runtime))
+
+        webview.create_window.side_effect = open_window
+        with patch.dict(sys.modules, {'webview': webview}), patch.object(
+                sys, 'getwindowsversion', return_value=Mock(build=22631), create=True):
+            desktop.main([])
+        webview.create_window.assert_called_once()
+
     def test_filter_audit_and_private_fields(self):
         item = task(1, '2026-10-08')
         item['checkOutDate'] = '2026-10-09'

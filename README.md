@@ -14,22 +14,13 @@
 
 ## Como usar
 
-Você precisa de Windows com Microsoft Edge WebView2 Runtime, internet e as credenciais de integração do Auvo.
+Você precisa de Windows 10 ou 11 de 64 bits, internet e as credenciais de integração do Auvo. O pacote vem com o aplicativo, o WebView2 e o arquivo `.env` pronto para preencher.
 
-1. Baixe **OS_Auvo.exe** na seção **Artifacts** de uma execução concluída no [GitHub Actions](https://github.com/SamirFerreira22/OS-AUVO-TOOL/actions) ou [gere o executável](#desenvolvimento).
-2. Salve uma cópia do [modelo de configuração](.env.example) com o nome `.env` na mesma pasta do executável. Preencha `API_KEY` e `TOKEN` com os valores do menu **Integração** do Auvo.
+1. Na [página de versões do OS Auvo](https://github.com/SamirFerreira22/OS-AUVO-TOOL/releases), baixe **OS_Auvo-Windows-x64.zip** e escolha **Extrair Tudo**.
+2. Abra a pasta **OS_Auvo** que foi extraída. Abra o arquivo **.env** com o Bloco de Notas, cole os valores de `API_KEY` e `TOKEN` do menu **Integração** do Auvo depois dos sinais de igual e salve.
 3. Dê dois cliques em **OS_Auvo.exe**, o arquivo com o ícone roxo do Auvo. Escolha o período e clique em **Consultar**.
 
 Marque as ordens e use **Baixar PDFs** ou **Exportar CSV**. Se nenhuma ordem estiver marcada, a ação inclui todos os resultados filtrados, em todas as páginas.
-
-Para usar o terminal, abra [baixar_os.bat](baixar_os.bat) ou execute o script com Python 3.10 ou superior. Use um `.env` ao lado do script.
-
-```powershell
-python baixar_os.py --inicio 01/02/2026 --fim 07/02/2026 --listar
-python baixar_os.py --help
-```
-
-Use o mesmo comando sem `--listar` para baixar os PDFs.
 
 ## Como funciona
 
@@ -68,3 +59,14 @@ python -m venv .venv
 ```
 
 Para abrir a interface direto do código após instalar as dependências, execute [OS_Auvo.bat](OS_Auvo.bat).
+
+Para gerar o ZIP de distribuição após compilar o executável, rode `python scripts/empacotar.py` na raiz. O script baixa o WebView2 x64 da Microsoft e gera `build/OS_Auvo-Windows-x64.zip`. O GitHub Actions disponibiliza esse pacote nos artefatos e o anexa quando uma versão é publicada.
+
+Para usar o terminal, abra [baixar_os.bat](baixar_os.bat) ou execute o script com Python 3.10 ou superior. Use um `.env` ao lado do script.
+
+```powershell
+python baixar_os.py --inicio 01/02/2026 --fim 07/02/2026 --listar
+python baixar_os.py --help
+```
+
+Use o mesmo comando sem `--listar` para baixar os PDFs.

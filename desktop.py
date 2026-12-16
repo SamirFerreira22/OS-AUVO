@@ -2,7 +2,9 @@
 
 import argparse
 import csv
+import os
 import re
+import subprocess
 import sys
 from datetime import date, datetime
 from functools import wraps
@@ -159,12 +161,36 @@ class Desktop:
         return dict(self._view(), errors=failures, report=report.name)
 
 
+def configure_webview_runtime(settings):
+    runtime = ROOT / 'WebView2'
+    if not (runtime / 'msedgewebview2.exe').is_file():
+        return
+    if sys.platform == 'win32' and sys.getwindowsversion().build < 22000:
+        # O WebView2 em versão fixa precisa de acesso de leitura para o AppContainer no Windows 10.
+        icacls = Path(os.environ['SystemRoot']) / 'System32' / 'icacls.exe'
+        subprocess.run([str(icacls), str(runtime), '/grant',
+                        '*S-1-15-2-1:(OI)(CI)(RX)', '*S-1-15-2-2:(OI)(CI)(RX)'],
+                       check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    settings['WEBVIEW2_RUNTIME_PATH'] = str(runtime)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--env', type=Path, help='Arquivo .env (padrão: ao lado do executável ou script).')
     args = parser.parse_args(argv)
 
     import webview
+
+    try:
+        configure_webview_runtime(webview.settings)
+    except (OSError, subprocess.CalledProcessError):
+        from ctypes import windll
+        windll.user32.MessageBoxW(
+            None, 'Não foi possível preparar o WebView2. Extraia o ZIP em uma pasta local '
+            'na qual sua conta possa gravar, como Downloads, e abra o OS_Auvo.exe dessa pasta.',
+            'OS Auvo', 0x10)
+        return 1
+
     page = Path(__file__).resolve().parent / 'ui' / 'index.html'
     webview.create_window('OS Auvo', page.as_uri(), js_api=Desktop(args.env), width=1280, height=840,
                           min_size=(810, 610), background_color='#F7F6FB', text_select=True)
@@ -172,4 +198,4 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
