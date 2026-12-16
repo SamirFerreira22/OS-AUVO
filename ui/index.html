@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Ordens de serviço · OS Auvo</title>
+  <link rel="icon" href="auvo.svg">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="auvo.css">
+  <script defer src="icons.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header><div class="wrap bar">
+    <div class="brand"><img src="auvo.svg" alt="" width="42" height="42">OS Auvo</div>
+    <nav aria-label="Principal">
+      <button id="query" aria-current="page"><i data-icon="Files"></i>Consulta</button>
+      <button id="history"><i data-icon="History"></i>Histórico</button>
+    </nav>
+    <div class="tools">
+      <button class="icon" id="theme" aria-label="Ativar tema escuro" title="Ativar tema escuro"><i data-icon="Moon"></i></button>
+      <button class="icon" id="help" aria-label="Ajuda" title="Ajuda"><i data-icon="CircleHelp"></i></button>
+    </div>
+  </div></header>
+  <main>
+    <div class="wrap">
+      <div class="intro">
+        <div><h1>Ordens de serviço</h1><p id="subtitle">Consulte e baixe os PDFs das ordens finalizadas no Auvo.</p></div>
+        <button id="folder" class="link" hidden title="Escolher pasta de destino"><i data-icon="FolderOpen"></i><span>Destino dos arquivos</span></button>
+      </div>
+      <section id="consultation" aria-label="Consulta">
+        <form class="panel" id="dates">
+          <div class="field"><label for="start">Data inicial</label><div class="control date"><i data-icon="CalendarDays"></i><input id="start" type="date" required min="1900-01-01" max="9999-12-31"></div></div>
+          <div class="field"><label for="end">Data final</label><div class="control date"><i data-icon="CalendarDays"></i><input id="end" type="date" required min="1900-01-01" max="9999-12-31"></div></div>
+          <div class="field"><label for="reference">Data de referência</label>
+            <div class="control select"><i data-icon="CalendarCheck"></i><select id="reference">
+              <option value="done">Conclusão</option><option value="scheduled">Agendamento</option><option value="either">Agendamento ou conclusão</option>
+            </select><i data-icon="ChevronDown"></i></div>
+          </div>
+          <button class="btn main" id="submit" disabled><i data-icon="Search"></i>Consultar</button>
+        </form>
+        <div class="panel results">
+          <div class="toolbar">
+            <h2>Resultados <span id="count" aria-live="polite"></span></h2>
+            <div class="control find"><i data-icon="Search"></i><input aria-label="Buscar por O.S. ou unidade" placeholder="Buscar por O.S. ou unidade" id="search" type="search" maxlength="90"></div>
+            <div class="filterBox">
+              <button class="btn" id="filter" aria-expanded="false" aria-controls="options"><i data-icon="SlidersHorizontal"></i>Filtros<span id="active" hidden></span></button>
+              <div class="popover" id="options" hidden>
+                <strong>Status do PDF</strong>
+                <div id="statuses"></div>
+                <button class="link" id="reset">Limpar filtros</button>
+              </div>
+            </div>
+            <button id="export" class="btn" title="Exportar CSV"><i data-icon="FileSpreadsheet"></i>Exportar CSV</button>
+            <button id="batch" class="btn main"></button>
+          </div>
+          <div id="notice" hidden></div>
+          <table aria-label="Ordens de serviço">
+            <thead><tr>
+              <th><input type="checkbox" id="all" aria-label="Selecionar todos os resultados filtrados"></th>
+              <th><button data-sort="id">Nº da O.S.</button></th>
+              <th><button data-sort="unit">Unidade</button></th>
+              <th><button data-sort="scheduled">Agendamento</button></th>
+              <th><button data-sort="done">Conclusão</button></th>
+              <th>Status do PDF</th>
+              <th>Ações</th>
+            </tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <div id="empty" hidden><i data-icon="FileSearch"></i><h3 id="emptyTitle">Consulte um período</h3><p id="reason"></p><button class="link" id="restore">Limpar busca e filtros</button></div>
+          <div class="pager"><span id="range"></span><div id="pages"></div></div>
+        </div>
+      </section>
+      <section id="log" class="panel" aria-label="Histórico da sessão" hidden></section>
+    </div>
+  </main>
+  <dialog aria-labelledby="heading"><div id="modal"></div></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
