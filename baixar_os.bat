@@ -2,10 +2,13 @@
 setlocal
 chcp 65001 >nul
 cd /d "%~dp0"
-if exist ".venv\Scripts\python.exe" goto virtual_env
-where py >nul 2>&1
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1
+    if not errorlevel 1 goto virtual_env
+)
+py -3 -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1
 if not errorlevel 1 goto python_launcher
-where python >nul 2>&1
+python -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1
 if not errorlevel 1 goto python_path
 echo Nao foi encontrado o Python. Instale o Python 3.10 ou superior.
 pause

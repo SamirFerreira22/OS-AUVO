@@ -61,16 +61,25 @@ def env_value(value: str, number: int) -> str:
 
 
 def load_credentials(path: Path) -> tuple[str, str]:
+    path = path.absolute()
+    try:
+        content = path.read_text(encoding='utf-8-sig')
+    except FileNotFoundError:
+        content = None
+    except OSError as exc:
+        raise AuvoError(f'Não foi possível ler "{path}". Confira as permissões do arquivo.') from exc
+    except UnicodeError as exc:
+        raise AuvoError(f'Não foi possível ler "{path}". Salve o arquivo em UTF-8.') from exc
+
     values = {}
-    if path.is_file():
-        for number, line in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1):
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            key, separator, value = line.removeprefix('export ').partition('=')
-            if not separator:
-                raise AuvoError(f'Linha {number} do .env inválida; use NOME=valor.')
-            values[key.strip()] = env_value(value, number)
+    for number, line in enumerate((content or '').splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        key, separator, value = line.removeprefix('export ').partition('=')
+        if not separator:
+            raise AuvoError(f'Linha {number} do .env inválida; use NOME=valor.')
+        values[key.strip()] = env_value(value, number)
 
     def get(*names: str) -> str:
         for source in (os.environ, values):
@@ -82,8 +91,13 @@ def load_credentials(path: Path) -> tuple[str, str]:
     key = get('AUVO_API_KEY', 'API_KEY')
     token = get('AUVO_API_TOKEN', 'API_TOKEN', 'TOKEN')
     if not key or not token:
+        if content is None:
+            raise AuvoError(
+                f'Arquivo de configuração não encontrado em "{path}". '
+                'Crie o arquivo com API_KEY e TOKEN ou defina AUVO_API_KEY e AUVO_API_TOKEN no ambiente.'
+            )
         raise AuvoError(
-            'Informe API_KEY e TOKEN no .env ao lado do script (ou AUVO_API_KEY e AUVO_API_TOKEN no ambiente).'
+            f'Informe API_KEY e TOKEN em "{path}" ou defina AUVO_API_KEY e AUVO_API_TOKEN no ambiente.'
         )
     return key, token
 
