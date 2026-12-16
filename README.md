@@ -16,7 +16,7 @@
 
 Você precisa de Windows com Microsoft Edge WebView2 Runtime, internet e as credenciais de integração do Auvo.
 
-1. Baixe **OS_Auvo.exe** na seção **Artifacts** de uma execução concluída no [GitHub Actions](https://github.com/SamirFerreira22/OS_Auvo/actions) ou [gere o executável](#desenvolvimento).
+1. Baixe **OS_Auvo.exe** na seção **Artifacts** de uma execução concluída no [GitHub Actions](https://github.com/SamirFerreira22/OS-AUVO-TOOL/actions) ou [gere o executável](#desenvolvimento).
 2. Salve uma cópia do [modelo de configuração](.env.example) com o nome `.env` na mesma pasta do executável. Preencha `API_KEY` e `TOKEN` com os valores do menu **Integração** do Auvo.
 3. Dê dois cliques em **OS_Auvo.exe**, o arquivo com o ícone roxo do Auvo. Escolha o período e clique em **Consultar**.
 
