@@ -4,6 +4,8 @@ on:
   pull_request:
   push:
     branches: [develop]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -34,10 +36,10 @@ jobs:
         run: python -m unittest discover -v
 
   executavel:
-    name: Gerar o executável do OS Auvo
+    name: Gerar o pacote portátil do OS Auvo
     needs: testes
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Baixar o código
         uses: actions/checkout@v7
@@ -48,6 +50,7 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: '3.14'
+          architecture: x64
 
       - name: Instalar as dependências
         run: python -m pip install -r requirements.txt pyinstaller
@@ -64,13 +67,46 @@ jobs:
             throw 'O executável foi gerado também na pasta dist.'
           }
           python -c "from pathlib import Path; from PyInstaller.archive.readers import CArchiveReader; entries = CArchiveReader('OS_Auvo.exe').toc; assert not any(Path(name).name == '.env' for name in entries)"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $process = Start-Process -FilePath './OS_Auvo.exe' -ArgumentList '--help' -WindowStyle Hidden -Wait -PassThru
+          exit $LASTEXITCODE
+
+      - name: Empacotar o executável, o .env em branco e o WebView2
+        run: python scripts/empacotar.py
+
+      - name: Verificar o pacote extraído
+        run: |
+          $destination = Join-Path $env:RUNNER_TEMP 'Instalação OS Auvo'
+          Expand-Archive -LiteralPath 'build/OS_Auvo-Windows-x64.zip' -DestinationPath $destination
+          $app = Join-Path $destination 'OS_Auvo'
+          if (!(Test-Path -LiteralPath (Join-Path $app 'WebView2/msedgewebview2.exe') -PathType Leaf)) {
+            throw 'O WebView2 precisa acompanhar o executável.'
+          }
+          $config = Get-Content -LiteralPath (Join-Path $app '.env') -Raw
+          if ($config -notmatch '(?m)^API_KEY=\r?$' -or $config -notmatch '(?m)^TOKEN=\r?$') {
+            throw 'O pacote precisa incluir o .env com API_KEY e TOKEN em branco.'
+          }
+          $process = Start-Process -FilePath (Join-Path $app 'OS_Auvo.exe') -ArgumentList '--help' -WindowStyle Hidden -Wait -PassThru
           exit $process.ExitCode
 
-      - name: Publicar o executável nos artefatos da execução
+      - name: Disponibilizar o ZIP nos artefatos da execução
         uses: actions/upload-artifact@v7
         with:
-          path: OS_Auvo.exe
+          path: build/OS_Auvo-Windows-x64.zip
           archive: false
           if-no-files-found: error
+
+  publicar:
+    name: Anexar o ZIP à versão publicada
+    if: github.event_name == 'release'
+    needs: executavel
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: OS_Auvo-Windows-x64.zip
+      - name: Anexar o pacote à versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" OS_Auvo-Windows-x64.zip --repo "$GITHUB_REPOSITORY"
