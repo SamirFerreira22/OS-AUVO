@@ -117,14 +117,32 @@ dialog::backdrop{background:#0a173666;backdrop-filter:blur(3px)}
 .title .icon{margin:-6px -7px -6px 0}
 dialog p,dialog li{color:var(--text);line-height:1.65;margin:10px 0}
 dialog ol{padding-left:20px}
+.operation-errors{max-height:35vh;overflow:auto;padding-left:20px}
 .note{background:var(--tint);padding:12px 15px;font-size:13px;border-radius:10px;overflow-wrap:anywhere}
 .foot{margin-top:22px;justify-content:flex-end;gap:10px}
 .item{justify-content:space-between;gap:16px;padding:9px 0;border-bottom:1px solid var(--line2);font-size:13px;color:var(--muted)}
 .item b{font-weight:550;color:var(--ink);text-align:right}
 #toast{pointer-events:none;position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--white);padding:13px 22px;border-radius:10px;text-align:center;width:max-content;max-width:94%;box-shadow:0 5px 24px #0a234632}
+#operationOverlay{
+  position:fixed;inset:0;z-index:1;display:grid;place-items:center;padding:16px;
+  background:color-mix(in srgb,var(--white) 72%,transparent);cursor:progress;
+}
+.operation-card{
+  width:min(320px,100%);padding:23px 20px;text-align:center;
+  background:var(--white);border:1px solid var(--line);border-radius:var(--radius);
+  box-shadow:0 12px 32px #24113526;
+}
+.operation-title{font-size:16px;font-weight:600;line-height:24px}
+.operation-dots{display:inline-flex;gap:3px;margin-left:4px;vertical-align:.08em;color:var(--accent)}
+.operation-dots span{width:4px;height:4px;border-radius:50%;background:currentColor}
+#operationProgress{margin-top:4px;color:var(--muted);font-size:13px;line-height:20px}
 @media(prefers-reduced-motion:no-preference){
   dialog[open],.popover,.panel{animation:rise .24s ease-out}
+  .operation-dots span{animation:operation-pulse 1.2s ease-in-out infinite backwards}
+  .operation-dots span:nth-child(2){animation-delay:.18s}
+  .operation-dots span:nth-child(3){animation-delay:.36s}
   @keyframes rise{from{opacity:.2;transform:translateY(5px)}}
+  @keyframes operation-pulse{0%,60%,100%{opacity:.3}30%{opacity:1}}
 }
 @media(max-width:1140px){
   .wrap{width:94%}.find{width:240px}.toolbar{gap:8px;padding:18px}.btn{padding:0 12px}

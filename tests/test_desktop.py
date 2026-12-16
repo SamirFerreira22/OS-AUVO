@@ -29,9 +29,9 @@ class DesktopTests(unittest.TestCase):
         self.addCleanup(mock.stop)
         return mock.start()
 
-    def query(self, *items):
+    def query(self, *items, report_csv=False):
         self.client.iter_tasks.return_value = iter(items)
-        return self.api.query('2026-10-09', '2026-10-09', 'done')
+        return self.api.query('2026-10-09', '2026-10-09', 'done', report_csv)
 
     def report(self, result):
         with (self.output / 'relatorios' / result['report']).open(encoding='utf-8-sig') as stream:
@@ -82,9 +82,10 @@ class DesktopTests(unittest.TestCase):
         item['checkOutDate'] = '2026-10-09'
         invalid = task(3)
         del invalid['checkOutDate']
-        result = self.query(item, task(2, '2026-10-07'), invalid)
+        result = self.query(item, task(2, '2026-10-07'), invalid, report_csv=True)
         self.assertEqual([row['id'] for row in result['rows']], ['1'])
         self.assertEqual(result['errors'], 1)
+        self.assertEqual(result['failures'][0]['id'], '3')
         self.assertNotIn('chave=', json.dumps(result))
         self.assertEqual([row['resultado'] for row in self.report(result)],
                          ['listado', 'fora_periodo', 'erro'])
@@ -102,7 +103,8 @@ class DesktopTests(unittest.TestCase):
         self.query(task(1), task(2))
         result = self.api.process(['2'], True)
         self.assertEqual([row['saved'] for row in result['rows']], [False, True])
-        self.assertEqual(self.report(result)[0]['resultado'], 'baixado')
+        self.assertNotIn('report', result)
+        self.assertFalse((self.output / 'relatorios').exists())
         self.assertEqual([r['os_id'] for r in self.report(self.api.process(['1'], False))], ['1'])
         self.client.download_pdf.assert_called_once()
         self.assertTrue(self.query(task(2))['rows'][0]['saved'])
@@ -118,10 +120,18 @@ class DesktopTests(unittest.TestCase):
         del missing['checkInDate']
         self.assertIn('PENDENTE_NOMENCLATURA', self.query(missing, task(2))['rows'][0]['file'])
         self.client.download_pdf.side_effect = [desktop.auvo.AuvoError('Falha'), True]
-        result = self.api.process(['1', '2'], True)
+        result = self.api.process(['1', '2'], True, True)
         self.assertEqual(result['errors'], 1)
+        self.assertEqual(result['failures'], [{'id': '1', 'message': 'Falha'}])
         self.assertEqual([r['resultado'] for r in self.report(result)], ['erro', 'baixado'])
         self.assertIsNone(self.api.progress())
+
+    def test_optional_report_failure_keeps_the_query_results(self):
+        with patch('desktop.auvo.write_report', side_effect=PermissionError):
+            result = self.query(task(1), report_csv=True)
+        self.assertEqual([row['id'] for row in result['rows']], ['1'])
+        self.assertIn('report_error', result)
+        self.assertEqual(self.report(self.api.process(['1'], False))[0]['os_id'], '1')
 
     def test_failed_query_preserves_last_selection_without_exposing_details(self):
         self.query(task(1))

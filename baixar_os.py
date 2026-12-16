@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -16,8 +17,8 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections import Counter
-from contextlib import suppress
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager, nullcontext, suppress
 from datetime import date, datetime, timedelta
 from itertools import count
 from pathlib import Path
@@ -25,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 API_BASE = 'https://api.auvo.com.br/v2'
 DATE_REFERENCES = ('conclusao', 'agendamento', 'agendamento-ou-conclusao')
+PDF_INDEX = '.os_auvo_pdfs.sqlite3'
 REPORT_FIELDS = (
     'os_id', 'data_agendada', 'unidade', 'data_inicio', 'data_conclusao',
     'criterio_periodo', 'data_referencia', 'arquivo', 'arquivo_anterior',
@@ -164,18 +166,18 @@ def pdf_path(output: Path, task: dict, *, folder_day: date | None = None) -> Pat
     return identified_path(path, identifier) if unit == 'SEC' else path
 
 
-def record_owner(owners: dict[Path, str], row: dict) -> None:
-    if not row.get('arquivo') or not row.get('os_id'):
-        return
+def has_pdf_owner(row: dict) -> bool:
     # A migração continua válida mesmo se --sobrescrever falhar em seguida.
     status = row.get('resultado')
     migrated = status == 'erro' and row.get('arquivo_anterior')
-    if status in ('baixado', 'existente', 'renomeado') or migrated:
-        owners[Path(row['arquivo']).resolve()] = row['os_id']
+    return bool(row.get('arquivo') and row.get('os_id') and (
+        status in ('baixado', 'existente', 'renomeado') or migrated
+    ))
 
 
-def recorded_owners(output: Path) -> dict[Path, str]:
+def legacy_owners(output: Path) -> dict[Path, str]:
     owners = {}
+    relocated = defaultdict(set)
     for report in sorted((output / 'relatorios').glob('*.csv')):
         # Sem comprovação de identidade, um nome ocupado recebe sufixo.
         with (
@@ -183,8 +185,71 @@ def recorded_owners(output: Path) -> dict[Path, str]:
             report.open(encoding='utf-8-sig', newline='') as stream,
         ):
             for row in csv.DictReader(stream, delimiter=';'):
-                record_owner(owners, row)
+                if not has_pdf_owner(row):
+                    continue
+                path = Path(row['arquivo'])
+                if path.suffix.lower() != '.pdf':
+                    continue
+                resolved = path.resolve()
+                if resolved.is_relative_to(output):
+                    if resolved.is_file():
+                        owners[resolved] = row['os_id']
+                elif path.is_absolute() and len(path.parts) >= 4:
+                    year, day, filename = path.parts[-3:]
+                    if re.fullmatch(r'[0-9]{4}', year) and re.fullmatch(r'O\.S_[0-9]{2}-[0-9]{2}', day):
+                        local = (output / year / day / filename).resolve()
+                        if local.is_relative_to(output) and local.is_file():
+                            relocated[local].add(row['os_id'])
+    for path, identifiers in relocated.items():
+        if len(identifiers) == 1:
+            owners.setdefault(path, next(iter(identifiers)))
     return owners
+
+
+def recorded_owners(output: Path) -> dict[Path, str]:
+    root = output.resolve()
+    index = root / PDF_INDEX
+    if index.exists():
+        try:
+            with closing(sqlite3.connect(index.as_uri() + '?mode=ro', uri=True)) as db:
+                if db.execute('PRAGMA user_version').fetchone()[0]:
+                    return {root / path: identifier for path, identifier in
+                            db.execute('SELECT caminho, os_id FROM pdfs')}
+        except sqlite3.Error:
+            raise AuvoError('Não foi possível ler o índice de PDFs da pasta de destino.') from None
+    return legacy_owners(root)
+
+
+@contextmanager
+def open_pdf_index(output: Path):
+    root = output.resolve()
+    index = root / PDF_INDEX
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(index)) as db:
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute('PRAGMA user_version').fetchone()[0]:
+                    db.execute('CREATE TABLE pdfs (caminho TEXT PRIMARY KEY, os_id TEXT NOT NULL) WITHOUT ROWID')
+                    db.executemany('INSERT INTO pdfs VALUES (?, ?)', (
+                        (path.relative_to(root).as_posix(), identifier)
+                        for path, identifier in legacy_owners(root).items()
+                    ))
+                    db.execute('PRAGMA user_version = 1')
+            yield db
+    except sqlite3.Error:
+        raise AuvoError('Não foi possível atualizar o índice de PDFs da pasta de destino.') from None
+
+
+def write_report(output: Path, prefix: str, rows) -> str:
+    folder = output / 'relatorios'
+    folder.mkdir(parents=True, exist_ok=True)
+    report = folder / f'{prefix}_{datetime.now():%Y%m%d_%H%M%S_%f}.csv'
+    with report.open('x', encoding='utf-8-sig', newline='') as stream:
+        writer = csv.DictWriter(stream, delimiter=';', fieldnames=REPORT_FIELDS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return report.name
 
 
 def identified_path(path: Path, identifier: str) -> Path:
@@ -548,6 +613,38 @@ def process_task(
         return 'erro'
 
 
+def process_indexed_pdf(client, item, row, output, index, *, overwrite):
+    root = output.resolve()
+    path = row['arquivo']
+    identifier = row['os_id']
+    with index:
+        # Outra instância pode ter gravado o destino desde o planejamento do lote.
+        index.execute('BEGIN IMMEDIATE')
+        owners = {}
+        candidates = {path}
+        with suppress(AuvoError):
+            candidates.add(pdf_path(output, item))
+        for candidate in candidates:
+            resolved = candidate.resolve()
+            if resolved.is_relative_to(root):
+                match = index.execute('SELECT os_id FROM pdfs WHERE caminho = ?',
+                                      (resolved.relative_to(root).as_posix(),)).fetchone()
+                if match:
+                    owners[resolved] = match[0]
+        if path.exists() and owners.get(path.resolve()) != identifier:
+            path = identified_path(path, identifier)
+            row['arquivo'] = path
+        if not path.resolve().is_relative_to(root):
+            raise AuvoError('O caminho do PDF aponta para fora da pasta de destino.')
+        row['resultado'] = process_task(client, item, row, output, owners, list_only=False, overwrite=overwrite)
+        if has_pdf_owner(row):
+            previous = row.get('arquivo_anterior')
+            if previous and previous.resolve().is_relative_to(root):
+                index.execute('DELETE FROM pdfs WHERE caminho = ?', (previous.resolve().relative_to(root).as_posix(),))
+            index.execute('INSERT OR REPLACE INTO pdfs VALUES (?, ?)',
+                          (path.resolve().relative_to(root).as_posix(), identifier))
+
+
 def print_progress(number: int, row: dict) -> None:
     parts = [
         f'[{number}] O.S {row.get("os_id", "sem ID")}',
@@ -573,7 +670,7 @@ def print_summary(counters: Counter, pending_names: int, limit: int | None) -> N
         f'Nomenclatura pendente: {pending_names}'
     )
     if counters['limite']:
-        print(f'Execução parcial pelo limite de {limit} O.S. Consulte o CSV para identificar as não processadas.')
+        print(f'Execução parcial pelo limite de {limit} O.S.')
     if counters.total() == counters['fora_periodo']:
         print('Nenhuma O.S finalizada manualmente encontrada no período informado.')
 
@@ -581,7 +678,7 @@ def print_summary(counters: Counter, pending_names: int, limit: int | None) -> N
 def run(
     client: AuvoClient, start: date, end: date, output: Path, *,
     overwrite: bool = False, list_only: bool = False, limit: int | None = None,
-    date_reference: str = 'agendamento',
+    date_reference: str = 'agendamento', report_csv: bool = False,
 ) -> int:
     if start > end:
         raise AuvoError('A data inicial deve ser anterior ou igual à data final.')
@@ -589,22 +686,22 @@ def run(
         raise AuvoError('Critério de período inválido.')
     counters = Counter()
     processed = pending_names = 0
-    reports = output / 'relatorios'
-    reports.mkdir(parents=True, exist_ok=True)
-    report = reports / f'execucao_{datetime.now():%Y%m%d_%H%M%S_%f}.csv'
     print(f'Período: {start:%d/%m/%Y} até {end:%d/%m/%Y} (inclusive). Critério: {date_reference}.')
     if date_reference == 'conclusao':
         print('Consultando histórico por atualização para incluir atendimentos agendados em outros dias...')
     elif date_reference == 'agendamento-ou-conclusao':
         print('Consultando histórico para conferir agendamento e conclusão de cada O.S...')
     print('Filtro: finalizadas manualmente. Modo: ' + ('somente listar.' if list_only else 'baixar PDFs.'))
-    with report.open('w', encoding='utf-8-sig', newline='') as stream:
-        writer = csv.DictWriter(stream, delimiter=';', fieldnames=REPORT_FIELDS)
-        writer.writeheader()
-        stream.flush()
-        try:
-            items = client.iter_tasks(start, end, date_reference=date_reference)
-            rows, selected, dates = prepare_tasks(items, start, end, date_reference)
+    completed_rows = []
+    try:
+        items = client.iter_tasks(start, end, date_reference=date_reference)
+        rows, selected, dates = prepare_tasks(items, start, end, date_reference)
+    except AuvoError as exc:
+        counters['erro'] += 1
+        completed_rows.append({'resultado': 'erro', 'erro': str(exc)})
+        print(f'Falha na consulta: {exc}')
+    else:
+        with open_pdf_index(output) if selected and not list_only else nullcontext() as index:
             owners = recorded_owners(output) if selected else {}
             paths = plan_pdf_paths(output, selected, folder_dates=dates, owners=owners)
             print(f'Consulta concluída: {len(rows)} O.S candidatas; {len(selected)} no período escolhido.')
@@ -614,26 +711,29 @@ def run(
                     if limit is not None and processed >= limit:
                         row['resultado'] = 'limite'
                         row['observacao'] = 'Não processada porque o limite solicitado foi atingido.'
-                    else:
+                    elif list_only:
                         row['resultado'] = process_task(
-                            client, item, row, output, owners, list_only=list_only, overwrite=overwrite,
+                            client, item, row, output, owners, list_only=True, overwrite=False,
                         )
-                        record_owner(owners, row)
+                    else:
+                        process_indexed_pdf(client, item, row, output, index, overwrite=overwrite)
+                    if row['resultado'] != 'limite':
                         pending_names += bool(row['observacao'])
                 status = row['resultado']
                 counters[status] += 1
                 if status not in ('fora_periodo', 'limite'):
                     processed += 1
                     print_progress(processed, row)
-                writer.writerow(row)
-                stream.flush()
-        except AuvoError as exc:
-            counters['erro'] += 1
-            writer.writerow({'resultado': 'erro', 'erro': str(exc)})
-            print(f'Falha na consulta: {exc}')
-        finally:
-            print(f'Relatório da execução: {report.resolve()}')
+                if report_csv:
+                    completed_rows.append(row)
     print_summary(counters, pending_names, limit)
+    if report_csv:
+        try:
+            report = write_report(output, 'consulta' if list_only else 'execucao', completed_rows)
+            print(f'Relatório CSV: {(output / "relatorios" / report).resolve()}')
+        except (OSError, csv.Error):
+            print('Não foi possível salvar o relatório CSV.', file=sys.stderr)
+            return 1
     return 1 if counters['erro'] else 0
 
 
@@ -656,7 +756,8 @@ def main(argv=None) -> int:
     parser.add_argument('--saida', type=Path, default=ROOT / 'downloads',
                         help='Pasta de destino (padrão: downloads ao lado do script).')
     parser.add_argument('--env', type=Path, default=ROOT / '.env', help='Arquivo .env (padrão: ao lado do script).')
-    parser.add_argument('--listar', action='store_true', help='Lista as O.S e gera CSV sem baixar PDFs.')
+    parser.add_argument('--listar', action='store_true', help='Lista as O.S sem baixar PDFs.')
+    parser.add_argument('--relatorio', action='store_true', help='Salva um CSV com os resultados em relatorios.')
     parser.add_argument('--limite', type=positive_int, help='Processa somente as primeiras N O.S (teste parcial).')
     parser.add_argument('--sobrescrever', action='store_true',
                         help='Baixa novamente e substitui PDFs existentes após validar o novo arquivo.')
@@ -669,7 +770,7 @@ def main(argv=None) -> int:
         client = AuvoClient(*load_credentials(args.env))
         return run(
             client, start, end, args.saida.resolve(), overwrite=args.sobrescrever,
-            list_only=args.listar, limit=args.limite, date_reference=args.data_referencia,
+            list_only=args.listar, limit=args.limite, date_reference=args.data_referencia, report_csv=args.relatorio,
         )
     except (ValueError, AuvoError) as exc:
         print(f'Erro: {exc}', file=sys.stderr)
