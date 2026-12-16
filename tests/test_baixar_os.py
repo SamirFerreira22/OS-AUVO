@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import baixar_os as auvo
 
-
+NOV_24 = date(2026, 11, 24)
 PDF = b'%PDF-1.4\n1 0 obj <<>> endobj\ntrailer <<>>\nstartxref\n0\n%%EOF\n'
 
 
@@ -59,10 +59,10 @@ class DatesAndFilesTests(unittest.TestCase):
 
     def test_client_unit_accepts_leading_punctuation_and_formatting_marks(self):
         for name in [
-            '?1013-1176660-CE Professora Noêmia Rego - Valeria - Valéria, Salvador, BA, Brasil',
-            ' \ufeff?1013-1176660-CE Professora Noêmia Rego',
-            '?? - [1013]-1176660-CE Professora Noêmia Rego',
-            '_1013-1176660-CE Professora Noêmia Rego',
+            '?1013-1100013-Escola Horizonte - Ala Norte - Vila Exemplo, BA, Brasil',
+            ' \ufeff?1013-1100013-Escola Horizonte',
+            '?? - [1013]-1100013-Escola Horizonte',
+            '_1013-1100013-Escola Horizonte',
         ]:
             with self.subTest(name=name):
                 item = task(123)
@@ -135,6 +135,23 @@ class DatesAndFilesTests(unittest.TestCase):
                 auvo.load_credentials(env)
             self.assertNotIn('private-password', str(error.exception))
 
+    def test_env_comments_and_environment_precedence(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'API_KEY': 'env'}, clear=True):
+            env = Path(folder) / '.env'
+            env.write_text('export AUVO_API_KEY=file # nota\nTOKEN="a#b=c" # nota\n', encoding='utf-8')
+            self.assertEqual(auvo.load_credentials(env), ('env', 'a#b=c'))
+            for value in ['"sem fim', '"token" texto']:
+                env.write_text(f'TOKEN={value}', encoding='utf-8')
+                with self.assertRaisesRegex(auvo.AuvoError, 'linha 1'):
+                    auvo.load_credentials(env)
+
+    def test_union_prefers_completion_and_falls_back_to_schedule(self):
+        item = task()
+        start, end = date(2026, 10, 9), date(2026, 10, 10)
+        for checkout, expected in [('2026-10-10', end), ('0001-01-01', start), (None, start)]:
+            item['checkOutDate'] = checkout
+            self.assertEqual(auvo.period_day(item, 'agendamento-ou-conclusao', start, end), expected)
+
     def test_html_and_truncated_pdf_are_not_valid(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'file.pdf'
@@ -156,12 +173,12 @@ class ApiTests(unittest.TestCase):
                     'pagedSearchReturnData': {'totalItems': 1 if included else 0}}
 
         with patch.object(client, '_api', side_effect=api):
-            found = list(client.iter_tasks(date(2026, 11, 24), date(2026, 11, 24), date_reference='agendamento-ou-conclusao'))
+            found = list(client.iter_tasks(NOV_24, NOV_24, date_reference='agendamento-ou-conclusao'))
         self.assertEqual([t['taskID'] for t in found], [1])
 
     def test_completion_query_does_not_cut_off_old_scheduled_tasks(self):
         client = auvo.AuvoClient('key', 'secret')
-        item = task(82896948, '2026-09-01')
+        item = task(900001, '2026-09-01')
         item['checkOutDate'] = '2026-11-24T12:09:49'
         queries = []
 
@@ -170,8 +187,8 @@ class ApiTests(unittest.TestCase):
             return {'entityList': [item], 'pagedSearchReturnData': {'totalItems': 1}}
 
         with patch.object(client, '_api', side_effect=api):
-            found = list(client.iter_tasks(date(2026, 11, 24), date(2026, 11, 24), date_reference='conclusao'))
-        self.assertEqual(found[0]['taskID'], 82896948)
+            found = list(client.iter_tasks(NOV_24, NOV_24, date_reference='conclusao'))
+        self.assertEqual(found[0]['taskID'], 900001)
         self.assertLess(queries[0]['startDate'], '2026-09-01')
         self.assertGreater(queries[0]['endDate'], '2026-11-24')
         self.assertLessEqual(queries[0]['dateLastUpdate'], '2026-11-24')
@@ -183,9 +200,8 @@ class ApiTests(unittest.TestCase):
             {'entityList': [task(1)], 'pagedSearchReturnData': {'totalItems': 3}},
             {'entityList': [task(2)], 'pagedSearchReturnData': {'totalItems': 2}},
         ]
-        with patch.object(client, '_api', side_effect=pages):
-            with self.assertRaises(auvo.AuvoError):
-                list(client.iter_tasks(date(2026, 10, 9), date(2026, 10, 19)))
+        with patch.object(client, '_api', side_effect=pages), self.assertRaises(auvo.AuvoError):
+            list(client.iter_tasks(date(2026, 10, 9), date(2026, 10, 19)))
 
     def test_paginates_with_manual_filter_and_deduplicates_ids(self):
         client = auvo.AuvoClient('key', 'secret')
@@ -209,9 +225,8 @@ class ApiTests(unittest.TestCase):
     def test_empty_page_before_total_is_reported_as_incomplete(self):
         client = auvo.AuvoClient('key', 'secret')
         page = {'entityList': [], 'pagedSearchReturnData': {'totalItems': 5}}
-        with patch.object(client, '_api', return_value=page):
-            with self.assertRaises(auvo.AuvoError):
-                list(client.iter_tasks(date(2026, 10, 9), date(2026, 10, 19)))
+        with patch.object(client, '_api', return_value=page), self.assertRaises(auvo.AuvoError):
+            list(client.iter_tasks(date(2026, 10, 9), date(2026, 10, 19)))
 
     def test_expired_bearer_is_renewed_without_printing_credentials(self):
         client = auvo.AuvoClient('key', 'secret')
@@ -237,16 +252,23 @@ class ApiTests(unittest.TestCase):
     def test_transient_http_failure_is_retried(self):
         http = auvo.Http()
         failure = urllib.error.HTTPError('https://app.auvo.com.br/test', 503, '', {}, None)
-        with patch.object(http.opener, 'open', side_effect=[failure, Response(b'ok')]), patch('baixar_os.time.sleep'):
-            with http.open(auvo.make_request('https://app.auvo.com.br/test')) as response:
-                self.assertEqual(response.read(), b'ok')
+        with (
+            patch.object(http.opener, 'open', side_effect=[failure, Response(b'ok')]),
+            patch('baixar_os.time.sleep'),
+            http.open(auvo.make_request('https://app.auvo.com.br/test')) as response,
+        ):
+            self.assertEqual(response.read(), b'ok')
 
 
 class DownloadTests(unittest.TestCase):
     def test_downloads_native_pdf_without_bearer_and_can_skip_it(self):
         client = auvo.AuvoClient('key', 'secret')
         html = b'<html><head></head><body>Relatorio</body></html>'
-        responses = [Response(html), json_response(json.dumps({'nome': 'OS.pdf', 'url': 'https://example.com/report.pdf'})), Response(PDF)]
+        responses = [
+            Response(html),
+            json_response(json.dumps({'nome': 'OS.pdf', 'url': 'https://example.com/report.pdf'})),
+            Response(PDF),
+        ]
         requests = []
 
         def open_request(request, **kwargs):
@@ -268,7 +290,11 @@ class DownloadTests(unittest.TestCase):
 
     def test_bad_download_does_not_replace_existing_pdf(self):
         client = auvo.AuvoClient('key', 'secret')
-        responses = [Response(b'<html>Report</html>'), json_response({'url': 'https://example.com/report.pdf'}), Response(b'<html>Error</html>')]
+        responses = [
+            Response(b'<html>Report</html>'),
+            json_response({'url': 'https://example.com/report.pdf'}),
+            Response(b'<html>Error</html>'),
+        ]
         with tempfile.TemporaryDirectory() as folder, patch.object(client.web_http, 'open', side_effect=responses):
             path = Path(folder) / 'OS_1.pdf'
             path.write_bytes(PDF)
@@ -281,101 +307,157 @@ class DownloadTests(unittest.TestCase):
         client = auvo.AuvoClient('key', 'secret')
         item = task()
         item['taskUrl'] = 'https://evil.example/abc?chave=secret'
-        with tempfile.TemporaryDirectory() as folder:
-            with self.assertRaises(auvo.AuvoError):
-                client.download_pdf(item, Path(folder) / 'x.pdf')
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(auvo.AuvoError):
+            client.download_pdf(item, Path(folder) / 'x.pdf')
+
+    def test_wrong_content_length_rejects_even_a_valid_pdf(self):
+        client = auvo.AuvoClient('key', 'secret')
+        pdf = Response(PDF)
+        pdf.headers['Content-Length'] = str(len(PDF) + 1)
+        responses = [Response(b'<html>Report</html>'), json_response({'url': '/report.pdf'}), pdf]
+        with tempfile.TemporaryDirectory() as folder, patch.object(client.web_http, 'open', side_effect=responses):
+            with self.assertRaisesRegex(auvo.AuvoError, 'Download incompleto'):
+                client.download_pdf(task(), Path(folder) / 'x.pdf')
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+
+@contextlib.contextmanager
+def simulated_run(*items):
+    client = auvo.AuvoClient('key', 'secret')
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        patch.object(client, 'iter_tasks', return_value=items),
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        yield client, Path(folder)
+
+
+def report_rows(output):
+    report, = (output / 'relatorios').glob('execucao_*.csv')
+    with report.open(encoding='utf-8-sig', newline='') as stream:
+        return list(csv.DictReader(stream, delimiter=';'))
 
 
 class RunTests(unittest.TestCase):
+    def test_reads_history_once_and_recognizes_new_owner_before_migration(self):
+        first, second = task(1), task(2)
+        second.update(customerDescription=first['customerDescription'], checkOutDate='2026-10-10')
+        with (
+            simulated_run(first, second) as (client, output),
+            patch('baixar_os.recorded_owners', wraps=auvo.recorded_owners) as history,
+        ):
+            base = auvo.pdf_path(output, first)
+            reports = output / 'relatorios'
+            reports.mkdir()
+            (reports / 'old.csv').write_text(f'os_id;arquivo;resultado\n2;{base};baixado\n', encoding='utf-8')
+
+            def download(item, path, overwrite=False):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(PDF)
+                return True
+
+            with patch.object(client, 'download_pdf', side_effect=download):
+                result = auvo.run(client, date(2026, 10, 9), date(2026, 10, 10), output, date_reference='conclusao')
+            self.assertEqual(result, 0)
+            self.assertEqual(base.read_bytes(), PDF)
+            self.assertEqual((output / '2026/O.S_10-10' / base.name).read_bytes(), PDF)
+            history.assert_called_once_with(output)
+
     def test_corrected_metadata_migrates_provisional_pdf_without_downloading(self):
-        client = auvo.AuvoClient('key', 'secret')
         item = task(1, '2026-11-24')
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter([item])), patch.object(client, 'download_pdf') as download, contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
+        with simulated_run(item) as (client, output), patch.object(client, 'download_pdf') as download:
             previous = output / '2026/O.S_24-11/OS_1_PENDENTE_NOMENCLATURA.pdf'
             previous.parent.mkdir(parents=True)
             previous.write_bytes(PDF)
-            self.assertEqual(auvo.run(client, date(2026, 11, 24), date(2026, 11, 24), output, date_reference='conclusao'), 0)
+            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao'), 0)
             renamed = previous.with_name('O.S 1001 24.11.pdf')
             self.assertEqual(renamed.read_bytes(), PDF)
             self.assertFalse(previous.exists())
             download.assert_not_called()
 
-    def test_completion_day_includes_1030_started_on_previous_day(self):
-        client = auvo.AuvoClient('key', 'secret')
-        item = task(82896948, '2026-11-23')
-        item.update(customerDescription='1030-1103816-CE José Dias de Sal',
+    def test_completion_day_includes_task_started_on_previous_day(self):
+        item = task(900001, '2026-11-23')
+        item.update(customerDescription='1234-1100001-Escola Jardim',
                     checkInDate='2026-11-23T16:24:42', checkOutDate='2026-11-24T12:09:49')
         responses = [Response(b'<html>Relatorio</html>'),
                      json_response({'url': 'https://example.com/report.pdf'}), Response(PDF)]
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter([item])), patch.object(client.web_http, 'open', side_effect=responses), contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
-            self.assertEqual(auvo.run(client, date(2026, 11, 24), date(2026, 11, 24), output, date_reference='conclusao'), 0)
-            path = output / '2026/O.S_24-11/O.S 1030 23.11.pdf'
+        with simulated_run(item) as (client, output), patch.object(client.web_http, 'open', side_effect=responses):
+            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao'), 0)
+            path = output / '2026/O.S_24-11/O.S 1234 23.11.pdf'
             self.assertEqual(path.read_bytes(), PDF)
-            with next((output / 'relatorios').glob('*.csv')).open(encoding='utf-8-sig', newline='') as stream:
-                row = next(csv.DictReader(stream, delimiter=';'))
+            row, = report_rows(output)
             self.assertEqual(row['criterio_periodo'], 'conclusao')
             self.assertEqual(row['data_agendada'], '23/11/2026')
             self.assertEqual(row['data_conclusao'], '24/11/2026')
 
     def test_outside_period_is_logged_and_missing_reference_date_is_an_error(self):
-        client = auvo.AuvoClient('key', 'secret')
         outside = task(1, '2026-11-23')
         invalid = task(2, '2026-11-24')
         invalid['checkOutDate'] = None
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter([outside, invalid])), patch.object(client, 'download_pdf') as download, contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
-            self.assertEqual(auvo.run(client, date(2026, 11, 24), date(2026, 11, 24), output, date_reference='conclusao'), 1)
+        with simulated_run(outside, invalid) as (client, output), patch.object(client, 'download_pdf') as download:
+            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao'), 1)
             download.assert_not_called()
-            with next((output / 'relatorios').glob('*.csv')).open(encoding='utf-8-sig', newline='') as stream:
-                rows = list(csv.DictReader(stream, delimiter=';'))
+            rows = report_rows(output)
             self.assertEqual([r['resultado'] for r in rows], ['fora_periodo', 'erro'])
             self.assertTrue(rows[0]['observacao'])
 
     def test_naming_failure_still_downloads_selected_os_with_pending_label(self):
-        client = auvo.AuvoClient('key', 'secret')
         item = task(123, '2026-11-24')
         item.update(customerDescription='Cliente de cadastro diferente', checkInDate=None)
         responses = [Response(b'<html>Relatorio</html>'),
                      json_response({'url': 'https://example.com/report.pdf'}), Response(PDF)]
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter([item])), patch.object(client.web_http, 'open', side_effect=responses), contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
-            self.assertEqual(auvo.run(client, date(2026, 11, 24), date(2026, 11, 24), output, date_reference='conclusao'), 0)
+        with simulated_run(item) as (client, output), patch.object(client.web_http, 'open', side_effect=responses):
+            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao'), 0)
             self.assertEqual((output / '2026/O.S_24-11/OS_123_PENDENTE_NOMENCLATURA.pdf').read_bytes(), PDF)
-            with next((output / 'relatorios').glob('*.csv')).open(encoding='utf-8-sig', newline='') as stream:
-                row = next(csv.DictReader(stream, delimiter=';'))
+            row, = report_rows(output)
             self.assertEqual(row['resultado'], 'baixado')
             self.assertTrue(row['observacao'])
 
     def test_union_keeps_scheduled_day_even_if_completion_is_later(self):
-        client = auvo.AuvoClient('key', 'secret')
         item = task(1, '2026-11-24')
         item['checkOutDate'] = '2026-11-25T10:00:00'
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter([item])), contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
-            self.assertEqual(auvo.run(client, date(2026, 11, 24), date(2026, 11, 24), output, date_reference='agendamento-ou-conclusao', list_only=True), 0)
-            with next((output / 'relatorios').glob('*.csv')).open(encoding='utf-8-sig', newline='') as stream:
-                row = next(csv.DictReader(stream, delimiter=';'))
+        with simulated_run(item) as (client, output):
+            result = auvo.run(
+                client, NOV_24, NOV_24, output, date_reference='agendamento-ou-conclusao', list_only=True,
+            )
+            self.assertEqual(result, 0)
+            row, = report_rows(output)
             self.assertEqual(row['resultado'], 'listado')
             self.assertIn('O.S_24-11', row['arquivo'])
 
+    def test_incomplete_query_logs_failure_without_saving_partial_results(self):
+        def incomplete():
+            yield task()
+            raise auvo.AuvoError('Consulta incompleta.')
+
+        with simulated_run() as (client, output), patch.object(client, 'download_pdf') as download:
+            client.iter_tasks.return_value = incomplete()
+            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output), 1)
+            download.assert_not_called()
+            row, = report_rows(output)
+            self.assertEqual(row['resultado'], 'erro')
+            self.assertEqual(row['erro'], 'Consulta incompleta.')
+
     def test_cli_uses_completion_as_default(self):
-        with patch('baixar_os.load_credentials', return_value=('key', 'secret')), patch('baixar_os.run', return_value=0) as run:
+        with (
+            patch('baixar_os.load_credentials', return_value=('key', 'secret')),
+            patch('baixar_os.run', return_value=0) as run,
+        ):
             self.assertEqual(auvo.main(['--inicio', '24/11/2026', '--fim', '24/11/2026']), 0)
             self.assertEqual(run.call_args.kwargs['date_reference'], 'conclusao')
 
     def test_irregular_client_names_reach_native_pdf_download_and_save(self):
-        client = auvo.AuvoClient('key', 'secret')
         first, second = task(123), task(456)
-        first['customerDescription'] = '?1013-1176660-CE Professora Noêmia Rego - Valéria'
+        first['customerDescription'] = '?1013-1100013-Escola Horizonte - Ala Norte'
         second['customerDescription'] = 'SECRETARIA DE EDUCAÇÃO'
         responses = []
         for _ in range(2):
             responses.extend([Response(b'<html>Relatorio</html>'),
                               json_response({'url': 'https://example.com/report.pdf'}), Response(PDF)])
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', side_effect=lambda *a: iter([first, second])), patch.object(client.web_http, 'open', side_effect=responses), contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
+        with (
+            simulated_run(first, second) as (client, output),
+            patch.object(client.web_http, 'open', side_effect=responses),
+        ):
             self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output), 0)
             self.assertEqual((output / '2026/O.S_09-10/O.S 1013 09.10.pdf').read_bytes(), PDF)
             self.assertEqual((output / '2026/O.S_09-10/O.S SEC 09.10 (OS 456).pdf').read_bytes(), PDF)
@@ -383,7 +465,6 @@ class RunTests(unittest.TestCase):
             self.assertEqual(len(list(output.glob('**/*.pdf'))), 2)
 
     def test_filters_scheduled_date_inclusively_and_records_partial_failure(self):
-        client = auvo.AuvoClient('key', 'secret')
         items = [task(1), task(2, '2026-10-19'), task(3, '2026-10-20'), task(4)]
 
         def download(item, path, overwrite=False):
@@ -393,19 +474,16 @@ class RunTests(unittest.TestCase):
             path.write_bytes(PDF)
             return True
 
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter(items)), patch.object(client, 'download_pdf', side_effect=download), contextlib.redirect_stdout(io.StringIO()):
-            result = auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), Path(folder))
+        with simulated_run(*items) as (client, output), patch.object(client, 'download_pdf', side_effect=download):
+            result = auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output)
             self.assertEqual(result, 1)
-            self.assertTrue((Path(folder) / '2026/O.S_09-10/O.S 1004 09.10.pdf').exists())
-            self.assertFalse((Path(folder) / '2026/O.S_20-10/O.S 1003 20.10.pdf').exists())
-            with next((Path(folder) / 'relatorios').glob('*.csv')).open(encoding='utf-8-sig', newline='') as stream:
-                rows = list(csv.DictReader(stream, delimiter=';'))
+            self.assertTrue((output / '2026/O.S_09-10/O.S 1004 09.10.pdf').exists())
+            self.assertFalse((output / '2026/O.S_20-10/O.S 1003 20.10.pdf').exists())
+            rows = report_rows(output)
             self.assertEqual([r['resultado'] for r in rows], ['baixado', 'erro', 'fora_periodo', 'baixado'])
 
     def test_legacy_pdf_is_renamed_without_redownloading_and_is_resumable(self):
-        client = auvo.AuvoClient('key', 'secret')
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', side_effect=lambda *a: iter([task(1)])), patch.object(client, 'download_pdf') as download, contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
+        with simulated_run(task(1)) as (client, output), patch.object(client, 'download_pdf') as download:
             legacy = output / '2026/O.S_09-10/OS_1.pdf'
             legacy.parent.mkdir(parents=True)
             legacy.write_bytes(PDF)
@@ -416,16 +494,13 @@ class RunTests(unittest.TestCase):
             download.assert_not_called()
             paths = auvo.plan_pdf_paths(output, [task(1)])
             self.assertEqual(paths['1'], renamed)
-            with next((output / 'relatorios').glob('*.csv')).open(encoding='utf-8-sig', newline='') as stream:
-                row = next(csv.DictReader(stream, delimiter=';'))
+            row, = report_rows(output)
             self.assertEqual(row['resultado'], 'renomeado')
             self.assertEqual(row['unidade'], '1001')
             self.assertEqual(row['data_inicio'], '09/10/2026')
 
     def test_listing_does_not_rename_existing_files(self):
-        client = auvo.AuvoClient('key', 'secret')
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter([task(1)])), patch.object(client, 'download_pdf') as download, contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
+        with simulated_run(task(1)) as (client, output), patch.object(client, 'download_pdf') as download:
             legacy = output / '2026/O.S_09-10/OS_1.pdf'
             legacy.parent.mkdir(parents=True)
             legacy.write_bytes(PDF)
@@ -434,9 +509,7 @@ class RunTests(unittest.TestCase):
             download.assert_not_called()
 
     def test_legacy_refresh_failure_keeps_identity_for_next_run(self):
-        client = auvo.AuvoClient('key', 'secret')
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', side_effect=lambda *a: iter([task(1)])), contextlib.redirect_stdout(io.StringIO()):
-            output = Path(folder)
+        with simulated_run(task(1)) as (client, output):
             legacy = output / '2026/O.S_09-10/OS_1.pdf'
             legacy.parent.mkdir(parents=True)
             legacy.write_bytes(PDF)
@@ -449,10 +522,15 @@ class RunTests(unittest.TestCase):
             self.assertEqual(list(output.glob('**/*.pdf')), [renamed])
 
     def test_limit_does_not_download_more_than_requested(self):
-        client = auvo.AuvoClient('key', 'secret')
-        with tempfile.TemporaryDirectory() as folder, patch.object(client, 'iter_tasks', return_value=iter([task(1), task(2)])), patch.object(client, 'download_pdf', return_value=True) as download, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), Path(folder), limit=1), 0)
+        with (
+            simulated_run(task(1), task(2)) as (client, output),
+            patch.object(client, 'download_pdf', return_value=True) as download,
+        ):
+            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output, limit=1), 0)
             self.assertEqual(download.call_count, 1)
+            rows = report_rows(output)
+            self.assertEqual([row['resultado'] for row in rows], ['baixado', 'limite'])
+            self.assertTrue(rows[1]['arquivo'])
 
     def test_inverted_dates_fail_before_authentication(self):
         with patch('baixar_os.load_credentials') as credentials, contextlib.redirect_stderr(io.StringIO()):

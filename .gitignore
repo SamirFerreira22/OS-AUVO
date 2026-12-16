@@ -6,4 +6,15 @@ __pycache__/
 .venv/
 downloads/
 *.part
-docs/
+.vscode/
+.idea/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.spec
+*.exe
+*.log
+Thumbs.db
+.DS_Store
+/OS_Auvo.lnk
