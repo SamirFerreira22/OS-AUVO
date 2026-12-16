@@ -1,5 +1,6 @@
 """Interface Windows para a consulta e o download de O.S. do Auvo."""
 
+import argparse
 import csv
 import re
 import sys
@@ -36,8 +37,9 @@ def operation(method):
 
 
 class Desktop:
-    def __init__(self):
+    def __init__(self, env_path=None):
         self._lock = Lock()
+        self._env_path = ROOT / '.env' if env_path is None else env_path
         self._output = ROOT / 'downloads'
         self._client = None
         self._items = {}
@@ -103,7 +105,7 @@ class Desktop:
         if first > last:
             raise auvo.AuvoError('A data inicial deve ser anterior ou igual à final.')
         criterion = REFERENCES[ref]
-        client = auvo.AuvoClient(*auvo.load_credentials(ROOT / '.env'))
+        client = auvo.AuvoClient(*auvo.load_credentials(self._env_path))
         candidates = client.iter_tasks(first, last, date_reference=criterion)
         rows, selected, dates = auvo.prepare_tasks(candidates, first, last, criterion)
         output = self._output
@@ -157,10 +159,14 @@ class Desktop:
         return dict(self._view(), errors=failures, report=report.name)
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--env', type=Path, help='Arquivo .env (padrão: ao lado do executável ou script).')
+    args = parser.parse_args(argv)
+
     import webview
     page = Path(__file__).resolve().parent / 'ui' / 'index.html'
-    webview.create_window('OS Auvo', page.as_uri(), js_api=Desktop(), width=1280, height=840,
+    webview.create_window('OS Auvo', page.as_uri(), js_api=Desktop(args.env), width=1280, height=840,
                           min_size=(810, 610), background_color='#F7F6FB', text_select=True)
     webview.start(gui='edgechromium', private_mode=True)
 

@@ -145,6 +145,22 @@ class DatesAndFilesTests(unittest.TestCase):
                 with self.assertRaisesRegex(auvo.AuvoError, 'linha 1'):
                     auvo.load_credentials(env)
 
+    def test_missing_env_reports_the_expected_path(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {}, clear=True):
+            env = Path(folder) / '.env'
+            with self.assertRaises(auvo.AuvoError) as error:
+                auvo.load_credentials(env)
+            self.assertIn(str(env), str(error.exception))
+
+    def test_env_with_unsupported_encoding_reports_the_expected_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / '.env'
+            env.write_text('API_KEY=key\nTOKEN=token\n', encoding='utf-16')
+            with self.assertRaises(auvo.AuvoError) as error:
+                auvo.load_credentials(env)
+            self.assertIn(str(env), str(error.exception))
+            self.assertIn('UTF-8', str(error.exception))
+
     def test_union_prefers_completion_and_falls_back_to_schedule(self):
         item = task()
         start, end = date(2026, 10, 9), date(2026, 10, 10)

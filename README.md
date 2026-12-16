@@ -48,12 +48,23 @@ Execute os testes com dados simulados na raiz do projeto.
 python -m unittest discover -v
 ```
 
-Para gerar `dist/OS_Auvo.exe`, use Python 3.14 no Windows e execute os comandos na raiz do projeto.
+Para gerar `OS_Auvo.exe`, instale o Python 3.14 no Windows e abra a pasta do projeto no PowerShell.
+
+1. Se você baixou o repositório como ZIP, clique com o botão direito no arquivo e escolha **Extrair Tudo**.
+2. No Explorador de Arquivos, entre na pasta que contém `README.md` e `desktop.py`. Clique na barra de endereço e copie o caminho completo.
+3. Abra o **Windows PowerShell** pelo menu Iniciar. Cole o comando abaixo, substitua o caminho de exemplo pelo caminho copiado e pressione Enter. Mantenha as aspas, especialmente se o caminho tiver espaços.
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\SeuNome\Downloads\OS-AUVO-TOOL-develop'
+Get-ChildItem -Name README.md, desktop.py
+```
+
+Quando os dois nomes aparecerem, cole os comandos a seguir no mesmo PowerShell. O `OS_Auvo.exe` será gerado nessa pasta, onde também deve ficar o `.env`.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt pyinstaller
-.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --name OS_Auvo --icon ui/auvo.ico --add-data "ui:ui" desktop.py
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --onefile --windowed --distpath . --name OS_Auvo --icon ui/auvo.ico --add-data "ui:ui" desktop.py
 ```
 
 Para abrir a interface direto do código após instalar as dependências, execute [OS_Auvo.bat](OS_Auvo.bat).
