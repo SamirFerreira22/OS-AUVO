@@ -78,5 +78,15 @@
   </main>
   <dialog aria-labelledby="heading"><div id="modal"></div></dialog>
   <div id="toast" role="status" hidden></div>
+  <div role="status">
+    <div id="operationOverlay" hidden>
+      <div class="operation-card">
+        <p class="operation-title">
+          <span id="operationMessage"></span><span class="operation-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+        </p>
+        <p id="operationProgress" hidden></p>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

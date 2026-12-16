@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import date, datetime
+from datetime import date
 from functools import wraps
 from pathlib import Path
 from threading import Lock
@@ -53,12 +53,10 @@ class Desktop:
         return self._progress
 
     def _plan(self, output):
-        owners = auvo.recorded_owners(output)
         paths = auvo.plan_pdf_paths(output, list(self._items.values()),
-                                    folder_dates=self._dates, owners=owners)
+                                    folder_dates=self._dates)
         for key, path in paths.items():
             self._rows[key]['arquivo'] = path
-        return owners
 
     def _view(self):
         results = []
@@ -80,10 +78,16 @@ class Desktop:
             })
         return {'rows': results, 'folder': str(self._output)}
 
-    def _report(self, prefix):
-        path = self._output / 'relatorios' / f'{prefix}_{datetime.now():%Y%m%d_%H%M%S_%f}.csv'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path
+    def _result(self, rows, report_prefix=None):
+        failures = [{'id': row.get('os_id'), 'message': row['erro']}
+                    for row in rows if row['resultado'] == 'erro']
+        result = dict(self._view(), errors=len(failures), failures=failures)
+        if report_prefix:
+            try:
+                result['report'] = auvo.write_report(self._output, report_prefix, rows)
+            except (OSError, csv.Error):
+                result['report_error'] = 'Não foi possível salvar o relatório CSV.'
+        return result
 
     @operation
     def choose_folder(self):
@@ -102,7 +106,7 @@ class Desktop:
         return self._view()
 
     @operation
-    def query(self, start, end, ref):
+    def query(self, start, end, ref, report_csv=False):
         first, last = date.fromisoformat(start), date.fromisoformat(end)
         if first > last:
             raise auvo.AuvoError('A data inicial deve ser anterior ou igual à final.')
@@ -114,51 +118,39 @@ class Desktop:
         owners = auvo.recorded_owners(output)
         paths = auvo.plan_pdf_paths(output, selected, folder_dates=dates, owners=owners)
         items, records = {}, {}
-        report = self._report('consulta')
-        with report.open('x', encoding='utf-8-sig', newline='') as stream:
-            writer = csv.DictWriter(stream, delimiter=';', fieldnames=auvo.REPORT_FIELDS)
-            writer.writeheader()
-            for item, row in rows:
-                if 'resultado' not in row:
-                    key = row['os_id']
-                    row['arquivo'] = paths[key]
-                    row['resultado'] = auvo.process_task(client, item, row, output, owners,
-                                                         list_only=True, overwrite=False)
-                    items[key], records[key] = item, row
-                writer.writerow(row)
+        for item, row in rows:
+            if 'resultado' not in row:
+                key = row['os_id']
+                row['arquivo'] = paths[key]
+                row['resultado'] = auvo.process_task(client, item, row, output, owners,
+                                                     list_only=True, overwrite=False)
+                items[key], records[key] = item, row
         self._client, self._items, self._rows, self._dates = client, items, records, dates
-        errors = sum(row['resultado'] == 'erro' for _, row in rows)
-        return dict(self._view(), errors=errors, report=report.name)
+        return self._result([row for _, row in rows], 'consulta' if report_csv else None)
 
     @operation
-    def process(self, ids, download):
+    def process(self, ids, download, report_csv=False):
         if not ids or not isinstance(download, bool) or not isinstance(ids, list):
             raise auvo.AuvoError('Selecione as ordens que deseja processar.')
         if len(set(ids)) != len(ids) or any(key not in self._rows for key in ids):
             raise auvo.AuvoError('Seleção inválida. Consulte o período novamente.')
-        owners = self._plan(self._output)
-        report = self._report('execucao' if download else 'selecao')
-        failures = 0
+        rows = [self._rows[key] for key in ids]
+        if not download:
+            self._plan(self._output)
+            report = auvo.write_report(self._output, 'selecao', rows)
+            return dict(self._view(), errors=0, failures=[], report=report)
         try:
-            with report.open('x', encoding='utf-8-sig', newline='') as stream:
-                writer = csv.DictWriter(stream, delimiter=';', fieldnames=auvo.REPORT_FIELDS)
-                writer.writeheader()
-                for number, key in enumerate(ids, 1):
-                    row = self._rows[key]
-                    if download:
-                        self._progress = f'Processando PDF {number} de {len(ids)}'
-                        row.pop('erro', None)
-                        row.pop('arquivo_anterior', None)
-                        row['resultado'] = auvo.process_task(
-                            self._client, self._items[key], row, self._output, owners,
-                            list_only=False, overwrite=False)
-                        auvo.record_owner(owners, row)
-                        failures += row['resultado'] == 'erro'
-                    writer.writerow(row)
-                    stream.flush()
+            with auvo.open_pdf_index(self._output) as index:
+                self._plan(self._output)
+                for number, (key, row) in enumerate(zip(ids, rows), 1):
+                    self._progress = f'Processando PDF {number} de {len(ids)}'
+                    row.pop('erro', None)
+                    row.pop('arquivo_anterior', None)
+                    auvo.process_indexed_pdf(self._client, self._items[key], row, self._output,
+                                             index, overwrite=False)
         finally:
             self._progress = None
-        return dict(self._view(), errors=failures, report=report.name)
+        return self._result(rows, 'execucao' if report_csv else None)
 
 
 def configure_webview_runtime(settings):

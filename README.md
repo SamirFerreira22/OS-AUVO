@@ -22,11 +22,14 @@ Você precisa de Windows 10 ou 11 de 64 bits, internet e as credenciais de integ
 
 Marque as ordens e use **Baixar PDFs** ou **Exportar CSV**. Se nenhuma ordem estiver marcada, a ação inclui todos os resultados filtrados, em todas as páginas.
 
+Consultas e downloads têm os relatórios CSV desativados por padrão. Para gravá-los durante a sessão, abra **Ajuda (?)** e marque **Salvar relatórios de consulta e download nesta sessão**. Os erros aparecem na tela e você pode usar **Exportar CSV** a qualquer momento.
+
 ## Como funciona
 
 - O período inclui as duas datas. O padrão é a **conclusão** do atendimento. Também é possível consultar por **agendamento** ou por **agendamento ou conclusão**.
 - Os PDFs ficam em `downloads/AAAA/O.S_DD-MM/` conforme a data de referência. O nome usa a unidade e a data de início do atendimento. Quando faltam esses dados, o arquivo recebe um nome provisório com o número da O.S.
-- A ferramenta preserva PDFs válidos já baixados. Mantenha a subpasta `relatorios` junto dos PDFs. Os CSVs ajudam a identificar arquivos, ordens fora do período e erros.
+- A ferramenta preserva PDFs válidos já baixados. O índice `.os_auvo_pdfs.sqlite3` guarda a associação entre cada arquivo e sua O.S. Mantenha esse índice junto dos PDFs ao mudar a pasta de destino.
+- Ao usar **Baixar PDFs** pela primeira vez em cada pasta de destino, a ferramenta importa para o índice as associações que consegue recuperar dos CSVs antigos. Mantenha os CSVs na subpasta `relatorios` até essa primeira operação. Depois, você pode arquivá-los ou excluir os que já dispensar.
 
 ## Desenvolvimento
 
@@ -70,3 +73,4 @@ python baixar_os.py --help
 ```
 
 Use o mesmo comando sem `--listar` para baixar os PDFs.
+Acrescente `--relatorio` para salvar um CSV de consulta ou de execução na subpasta `relatorios`.

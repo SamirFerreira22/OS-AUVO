@@ -20,6 +20,7 @@ const state=r=>r.error?'failed':r.note?'pending':r.saved?'saved':'ready';
 const status=r=>'<span class="status '+state(r)+'">'+statusNames[state(r)]+'</span>';
 const refs={done:'Conclusão',scheduled:'Agendamento',either:'Agendamento ou conclusão'};
 let criteria=null,list=[],shown=[],page=1,sort='done',direction=-1;
+let saveReports=false;
 const selected=new Set(),filters=new Set(),historyLog=[];
 const size=5;
 const target=()=>selected.size?shown.filter(r=>selected.has(r.id)):shown;
@@ -40,25 +41,52 @@ function search(){
 function formValue(){
   return {start:$('#start').value,end:$('#end').value,ref:$('#reference').value};
 }
-async function operate(message,request){
+async function operate(message,request,{animated=false,trackProgress=false}={}){
+  const main=$('main'),header=$('header');
+  if(main.inert)return null;
+  const focused=document.activeElement;
   const toast=$('#toast');
+  const overlay=$('#operationOverlay'),detail=$('#operationProgress');
   clearTimeout(timer);
-  toast.textContent=message;
-  toast.hidden=false;
-  $('main').inert=$('header').inert=true;
-  const poll=setInterval(async()=>{
-    const progress=await window.pywebview.api.progress().catch(()=>null);
-    if(progress && $('main').inert)toast.textContent=progress;
-  },700);
+  if(animated){
+    toast.hidden=true;
+    detail.hidden=true;
+    detail.textContent='';
+    overlay.hidden=false;
+    $('#operationMessage').textContent=message;
+  }else{
+    toast.textContent=message;
+    toast.hidden=false;
+  }
+  main.inert=header.inert=true;
+  let active=true,poll;
+  async function updateProgress(){
+    let progress;
+    try{
+      progress=await window.pywebview.api.progress();
+    }catch{
+      // A próxima leitura pode funcionar mesmo que esta falhe.
+    }
+    if(!active)return;
+    if(progress&&progress!==detail.textContent){
+      detail.textContent=progress;
+      detail.hidden=false;
+    }
+    poll=setTimeout(updateProgress,700);
+  }
+  if(trackProgress)poll=setTimeout(updateProgress,700);
   let result;
   try{
     result=await request();
   }catch{
     result={error:'Não foi possível acessar o aplicativo.'};
   }finally{
-    clearInterval(poll);
+    active=false;
+    clearTimeout(poll);
+    overlay.hidden=true;
     toast.hidden=true;
-    $('main').inert=$('header').inert=false;
+    main.inert=header.inert=false;
+    focused?.focus({preventScroll:true});
   }
   if(result?.error){
     modal('Operação interrompida','<p>'+escapeText(result.error)+'</p>');
@@ -79,19 +107,27 @@ function fillDates(params){
 async function execute(params){
   fillDates(params);
   updateSelection();
-  const result=await operate('Consultando ordens no Auvo…',()=>window.pywebview.api.query(params.start,params.end,params.ref));
+  const result=await operate('Consultando ordens no Auvo',
+    ()=>window.pywebview.api.query(params.start,params.end,params.ref,saveReports),{animated:true});
   if(!result)return;
   criteria={...params};
   log('Consulta',list.length);
   sort=params.ref==='scheduled'?'scheduled':'done';
   direction=-1;
   clearSearch();
-  if(result.errors)reportErrors(result);
-  else notify('Consulta concluída · '+label(list.length));
+  showResult(result,'Consulta concluída · '+label(list.length));
 }
-function reportErrors(result){
-  modal('Confira o relatório','<p>Registros com erro · '+result.errors+'</p><p class="note">'+
-    escapeText(result.folder+'/relatorios/'+result.report)+'</p>');
+function showResult(result,summary){
+  const report=result.report?'CSV salvo em relatorios/'+result.report:'';
+  if(result.errors||result.report_error){
+    const details=result.failures.map(({id,message})=>
+      '<li>'+escapeText((id?'O.S. '+id+' · ':'')+message)+'</li>').join('');
+    modal('Resultado da operação','<p>'+escapeText(summary)+'</p>'+
+      (details?'<p>Registros com erro · '+result.errors+'</p><ul class="operation-errors">'+details+'</ul>':'')+
+      (result.report_error||report?'<p class="note">'+escapeText(result.report_error||report)+'</p>':''));
+  }else{
+    notify(report||summary);
+  }
 }
 function clearSearch(){
   filters.clear();
@@ -192,8 +228,8 @@ function detail(row){
 }
 async function download(rows,pdfs=true){
   const ids=rows.map(row=>row.id);
-  const result=await operate(pdfs?'Preparando PDFs…':'Exportando CSV…',
-    ()=>window.pywebview.api.process(ids,pdfs));
+  const result=await operate(pdfs?'Baixando PDFs':'Exportando CSV…',
+    ()=>window.pywebview.api.process(ids,pdfs,saveReports),{animated:pdfs,trackProgress:pdfs});
   if(!result)return;
   log(pdfs?'Download de PDF':'Exportação CSV',ids.length);
   if(pdfs)selected.clear();
@@ -202,8 +238,7 @@ async function download(rows,pdfs=true){
   shown=list.filter(r=>shownIds.has(r.id)&&(!filters.size||filters.has(state(r)))).sort(compare);
   page=Math.max(1,Math.min(previous,Math.ceil(shown.length/size)));
   render();
-  if(result.errors)reportErrors(result);
-  else notify(pdfs?'PDFs conferidos · '+label(ids.length):'CSV salvo em relatorios/'+result.report);
+  showResult(result,pdfs?'PDFs válidos · '+label(ids.length-result.errors):'Exportação concluída');
 }
 function batch(){
   const rows=target(),pending=rows.filter(r=>r.note).length;
@@ -283,7 +318,16 @@ $('#theme').onclick=()=>{
   $('#theme').setAttribute('aria-label',$('#theme').title);
 };
 
-$('#help').onclick=()=>modal('Como consultar as ordens','<ol><li>Escolha o período e a data de referência. A opção padrão é a conclusão do atendimento.</li><li>Clique em <b>Consultar</b> e use a busca ou os filtros para localizar uma ordem. Clique no número para conferir o nome do arquivo.</li><li>Marque as ordens desejadas. Sem seleção, o download e a exportação incluem todos os resultados filtrados, em todas as páginas.</li></ol><p class="note">A pasta padrão é downloads. Use Destino dos arquivos para alterá-la. “Revisar nome” indica que faltam dados para nomear o PDF. Consulte os CSVs na pasta relatorios para conferir todas as ordens, inclusive as que ficaram fora do período.</p>');
+$('#help').onclick=()=>{
+  modal('Como consultar as ordens',
+    '<ol><li>Escolha o período e a data de referência. A opção padrão é a conclusão do atendimento.</li>'+
+    '<li>Clique em <b>Consultar</b> e use a busca ou os filtros para localizar uma ordem. Clique no número para conferir o nome do arquivo.</li>'+
+    '<li>Marque as ordens desejadas. Sem seleção, o download e a exportação incluem todos os resultados filtrados, em todas as páginas.</li></ol>'+
+    '<p class="note">A pasta padrão é downloads. Use Destino dos arquivos para alterá-la. “Revisar nome” indica que faltam dados para nomear o PDF.</p>'+
+    '<p><label><input type="checkbox" id="saveReports"> Salvar relatórios de consulta e download nesta sessão</label></p>');
+  $('#saveReports').checked=saveReports;
+  $('#saveReports').onchange=({target})=>{saveReports=target.checked};
+};
 dialog.addEventListener('click',e=>{if(e.target===dialog&&!dialog.matches(':hover'))dialog.close()});
 function desktopReady(){
   $('#submit').disabled=false;

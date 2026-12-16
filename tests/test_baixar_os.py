@@ -348,13 +348,49 @@ def simulated_run(*items):
         yield client, Path(folder)
 
 
-def report_rows(output):
-    report, = (output / 'relatorios').glob('execucao_*.csv')
+def report_rows(output, prefix='execucao'):
+    report, = (output / 'relatorios').glob(f'{prefix}_*.csv')
     with report.open(encoding='utf-8-sig', newline='') as stream:
         return list(csv.DictReader(stream, delimiter=';'))
 
 
 class RunTests(unittest.TestCase):
+    def test_default_download_imports_legacy_owners_without_creating_csvs(self):
+        first, second = task(1), task(2)
+        selected_day = date(2026, 10, 9)
+        with simulated_run(first, second) as (client, output):
+            original = auvo.pdf_path(output, first)
+            original.parent.mkdir(parents=True)
+            original.write_bytes(PDF)
+            reports = output / 'relatorios'
+            reports.mkdir()
+            legacy = reports / 'execucao_anterior.csv'
+            old_path = output.parent / 'destino-anterior' / original.relative_to(output)
+            legacy.write_text(f'os_id;arquivo;resultado\n1;{old_path};baixado\n', encoding='utf-8-sig')
+
+            def download(item, path, overwrite=False):
+                if auvo.existing_pdf(path):
+                    return False
+                path.write_bytes(PDF)
+                return True
+
+            with patch.object(client, 'download_pdf', side_effect=download):
+                self.assertEqual(auvo.run(client, selected_day, selected_day, output), 0)
+                self.assertEqual(list(reports.iterdir()), [legacy])
+                legacy.unlink()
+                reports.rmdir()
+                self.assertEqual(auvo.run(client, selected_day, selected_day, output), 0)
+            new = auvo.pdf_path(output, second)
+            self.assertEqual(auvo.recorded_owners(output), {original.resolve(): '1', new.resolve(): '2'})
+            self.assertCountEqual(output.rglob('*.pdf'), [original, new])
+            self.assertFalse(reports.exists())
+
+    def test_default_listing_does_not_create_output_files(self):
+        day = date(2026, 10, 9)
+        with simulated_run(task(1)) as (client, output):
+            self.assertEqual(auvo.run(client, day, day, output, list_only=True), 0)
+            self.assertEqual(list(output.iterdir()), [])
+
     def test_reads_history_once_and_recognizes_new_owner_before_migration(self):
         first, second = task(1), task(2)
         second.update(customerDescription=first['customerDescription'], checkOutDate='2026-10-10')
@@ -398,7 +434,8 @@ class RunTests(unittest.TestCase):
         responses = [Response(b'<html>Relatorio</html>'),
                      json_response({'url': 'https://example.com/report.pdf'}), Response(PDF)]
         with simulated_run(item) as (client, output), patch.object(client.web_http, 'open', side_effect=responses):
-            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao'), 0)
+            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao',
+                                      report_csv=True), 0)
             path = output / '2026/O.S_24-11/O.S 1234 23.11.pdf'
             self.assertEqual(path.read_bytes(), PDF)
             row, = report_rows(output)
@@ -411,7 +448,8 @@ class RunTests(unittest.TestCase):
         invalid = task(2, '2026-11-24')
         invalid['checkOutDate'] = None
         with simulated_run(outside, invalid) as (client, output), patch.object(client, 'download_pdf') as download:
-            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao'), 1)
+            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao',
+                                      report_csv=True), 1)
             download.assert_not_called()
             rows = report_rows(output)
             self.assertEqual([r['resultado'] for r in rows], ['fora_periodo', 'erro'])
@@ -423,7 +461,8 @@ class RunTests(unittest.TestCase):
         responses = [Response(b'<html>Relatorio</html>'),
                      json_response({'url': 'https://example.com/report.pdf'}), Response(PDF)]
         with simulated_run(item) as (client, output), patch.object(client.web_http, 'open', side_effect=responses):
-            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao'), 0)
+            self.assertEqual(auvo.run(client, NOV_24, NOV_24, output, date_reference='conclusao',
+                                      report_csv=True), 0)
             self.assertEqual((output / '2026/O.S_24-11/OS_123_PENDENTE_NOMENCLATURA.pdf').read_bytes(), PDF)
             row, = report_rows(output)
             self.assertEqual(row['resultado'], 'baixado')
@@ -435,9 +474,10 @@ class RunTests(unittest.TestCase):
         with simulated_run(item) as (client, output):
             result = auvo.run(
                 client, NOV_24, NOV_24, output, date_reference='agendamento-ou-conclusao', list_only=True,
+                report_csv=True,
             )
             self.assertEqual(result, 0)
-            row, = report_rows(output)
+            row, = report_rows(output, 'consulta')
             self.assertEqual(row['resultado'], 'listado')
             self.assertIn('O.S_24-11', row['arquivo'])
 
@@ -448,7 +488,7 @@ class RunTests(unittest.TestCase):
 
         with simulated_run() as (client, output), patch.object(client, 'download_pdf') as download:
             client.iter_tasks.return_value = incomplete()
-            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output), 1)
+            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output, report_csv=True), 1)
             download.assert_not_called()
             row, = report_rows(output)
             self.assertEqual(row['resultado'], 'erro')
@@ -461,6 +501,7 @@ class RunTests(unittest.TestCase):
         ):
             self.assertEqual(auvo.main(['--inicio', '24/11/2026', '--fim', '24/11/2026']), 0)
             self.assertEqual(run.call_args.kwargs['date_reference'], 'conclusao')
+            self.assertFalse(run.call_args.kwargs['report_csv'])
 
     def test_irregular_client_names_reach_native_pdf_download_and_save(self):
         first, second = task(123), task(456)
@@ -491,7 +532,7 @@ class RunTests(unittest.TestCase):
             return True
 
         with simulated_run(*items) as (client, output), patch.object(client, 'download_pdf', side_effect=download):
-            result = auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output)
+            result = auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output, report_csv=True)
             self.assertEqual(result, 1)
             self.assertTrue((output / '2026/O.S_09-10/O.S 1004 09.10.pdf').exists())
             self.assertFalse((output / '2026/O.S_20-10/O.S 1003 20.10.pdf').exists())
@@ -503,7 +544,7 @@ class RunTests(unittest.TestCase):
             legacy = output / '2026/O.S_09-10/OS_1.pdf'
             legacy.parent.mkdir(parents=True)
             legacy.write_bytes(PDF)
-            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output), 0)
+            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output, report_csv=True), 0)
             renamed = legacy.with_name('O.S 1001 09.10.pdf')
             self.assertEqual(renamed.read_bytes(), PDF)
             self.assertFalse(legacy.exists())
@@ -542,7 +583,8 @@ class RunTests(unittest.TestCase):
             simulated_run(task(1), task(2)) as (client, output),
             patch.object(client, 'download_pdf', return_value=True) as download,
         ):
-            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output, limit=1), 0)
+            self.assertEqual(auvo.run(client, date(2026, 10, 9), date(2026, 10, 19), output, limit=1,
+                                      report_csv=True), 0)
             self.assertEqual(download.call_count, 1)
             rows = report_rows(output)
             self.assertEqual([row['resultado'] for row in rows], ['baixado', 'limite'])
